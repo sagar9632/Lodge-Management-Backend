@@ -10,7 +10,9 @@ import roomTypeRoutes from "./routes/roomTypeRoutes.js";
 import roomRoutes from "./routes/roomRoutes.js";
 import tariffRoutes from "./routes/tariffRoutes.js";
 import bookingRoutes from "./routes/bookingRoutes.js";
-
+import guestRoutes from "./routes/guestRoutes.js";
+import invoiceRoutes from "./routes/invoiceRoutes.js";
+import paymentRoutes from "./routes/paymentRoutes.js";
 const app = express();
 
 app.use(cors({
@@ -35,4 +37,7 @@ app.use("/api/room-types", roomTypeRoutes);
 app.use("/api/rooms", roomRoutes);
 app.use("/api/tariffs", tariffRoutes);
 app.use("/api/bookings", bookingRoutes);
+app.use("/api/guests", guestRoutes);
+app.use("/api/invoices", invoiceRoutes);
+app.use("/api/payments", paymentRoutes);
 export default app;
