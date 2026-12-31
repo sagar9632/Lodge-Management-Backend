@@ -2231,12 +2231,72 @@ export const checkOutBooking = async (req, res) => {
                 message: `Cannot check out booking with status ${booking.booking_status}.`
             });
         }
+        // 3. Verify invoice and payment before checkout
+        const [invoices] = await connection.execute(
+            `SELECT id, invoice_no, grand_total, invoice_status
+            FROM invoices
+            WHERE booking_id = ?
+            LIMIT 1
+            FOR UPDATE`,
+            [bookingId]
+        );
 
+        if (invoices.length === 0) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(400).json({
+                success: false,
+                message: "Please generate the invoice before checkout."
+            });
+        }
+
+        const invoice = invoices[0];
+
+        if (invoice.invoice_status !== "FINALIZED") {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(400).json({
+                success: false,
+                message: "Checkout is allowed only for finalized invoices."
+            });
+        }
+
+        // Calculate successful payments
+        const [paymentRows] = await connection.execute(
+            `SELECT COALESCE(SUM(amount), 0) AS paid_amount
+            FROM payments
+            WHERE invoice_id = ?
+            AND payment_status = 'SUCCESS'`,
+            [invoice.id]
+        );
+
+        const grandTotal = Number(invoice.grand_total);
+        const paidAmount = Number(paymentRows[0].paid_amount);
+        const balanceAmount = Math.max(0, grandTotal - paidAmount);
+
+        if (paidAmount < grandTotal) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(400).json({
+                success: false,
+                message: "Full payment is required before checkout.",
+                data: {
+                    invoice_no: invoice.invoice_no,
+                    grand_total: grandTotal,
+                    paid_amount: paidAmount,
+                    balance_amount: balanceAmount
+                }
+            });
+        }
         // 3. Get and lock checked-in rooms
         const [checkedInRooms] = await connection.execute(
             `SELECT
                 br.id AS booking_room_id,
                 br.room_id,
+                br.actual_checkout,
                 r.room_number
              FROM booking_rooms br
              INNER JOIN rooms r ON r.id = br.room_id
@@ -2255,17 +2315,41 @@ export const checkOutBooking = async (req, res) => {
                 message: "No checked-in rooms available for checkout."
             });
         }
+        // Verify checkout timestamps
+        const roomsWithoutCheckoutTime = checkedInRooms.filter(
+            room => !room.actual_checkout
+        );
 
+        if (roomsWithoutCheckoutTime.length > 0) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(400).json({
+                success: false,
+                message: "Checkout timestamp is missing. Please regenerate the invoice."
+            });
+        }
+
+     
         // 4. Update room assignments
-        await connection.execute(
+        const [updateResult] = await connection.execute(
             `UPDATE booking_rooms
-             SET
-                room_booking_status = 'CHECKED_OUT',
-                actual_checkout = NOW()
-             WHERE booking_id = ?
-               AND room_booking_status = 'CHECKED_IN'`,
+            SET room_booking_status = 'CHECKED_OUT'
+            WHERE booking_id = ?
+            AND room_booking_status = 'CHECKED_IN'
+            AND actual_checkout IS NOT NULL`,
             [bookingId]
         );
+
+        if (updateResult.affectedRows !== checkedInRooms.length) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(400).json({
+                success: false,
+                message: "Unable to check out all rooms. Please try again."
+            });
+        }
 
         // 5. Mark checked-out rooms as DIRTY
         for (const room of checkedInRooms) {
